@@ -202,6 +202,11 @@ def clean(raw: pd.DataFrame) -> pd.DataFrame:
     return combine_date_time(with_missing_values)
 
 
+def load_processed(path: Path = PROCESSED_CSV_PATH) -> pd.DataFrame:
+    """Read the processed dataset written by main(), restoring the datetime type."""
+    return pd.read_csv(path, parse_dates=["datetime"])
+
+
 def main() -> None:
     raw = load_raw_csv(RAW_CSV_PATH)
     print(f"Read {RAW_CSV_PATH.name}: {raw.shape[0]} rows, {raw.shape[1]} columns")

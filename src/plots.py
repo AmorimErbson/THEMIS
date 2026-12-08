@@ -1,15 +1,13 @@
-"""Exploratory figures for the CO weekday/weekend study.
+"""Figures for the CO weekday/weekend study.
 
 Reads the processed dataset and saves PNG figures to figures/. Nothing here
-modifies the data. The figures are exploratory: daily means use every day
-with at least one valid hour, because the minimum-hours rule for the
-statistical analysis has not been decided yet.
+modifies the data. Day aggregation and day selection come from
+src/analysis.py, so the figures show exactly the days used in the
+statistical analysis, except figures 1 and 2, which describe all the data.
 
 Usage (from the project root):
     python -m src.plots
 """
-
-from pathlib import Path
 
 import matplotlib
 
@@ -18,13 +16,24 @@ matplotlib.use("Agg")  # render to files only; no window is opened
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from scipy import stats
 
-from src.cleaning import PROCESSED_CSV_PATH, PROJECT_ROOT
+from src.analysis import (
+    CO_COLUMN,
+    MIN_VALID_HOURS,
+    aggregate_daily,
+    classify_days,
+    select_analysis_days,
+)
+from src.cleaning import PROJECT_ROOT, load_processed
 
 FIGURES_DIR = PROJECT_ROOT / "figures"
 
-CO_COLUMN = "CO(GT)"
 CO_AXIS_LABEL = "CO concentration (mg/m³)"
+DAY_SELECTION_NOTE = (
+    f"Days with at least {MIN_VALID_HOURS} valid hours; public holidays on weekdays "
+    "excluded. Weekend = Saturday and Sunday."
+)
 SOURCE_NOTE = (
     "Data: Air Quality dataset, UCI Machine Learning Repository "
     "(doi:10.24432/C59K5F). Reference analyzer, hourly averages."
@@ -40,33 +49,9 @@ GRID_COLOR = "#e7e7e7"
 AXIS_COLOR = "#c2c2c2"
 
 
-def load_processed(path: Path) -> pd.DataFrame:
-    """Read the processed dataset, restoring the datetime column type."""
-    return pd.read_csv(path, parse_dates=["datetime"])
-
-
-def label_day_type(timestamps: pd.Series) -> pd.Series:
-    """Label each timestamp as 'Weekday' (Monday-Friday) or 'Weekend'.
-
-    Provisional rule for exploration: Saturday and Sunday are weekend days
-    and public holidays are not treated specially. The rule used in the
-    statistical analysis is decided in Stage 5.
-    """
-    is_weekend = timestamps.dt.day_of_week >= 5  # Monday is 0, Sunday is 6
-    return is_weekend.map({True: "Weekend", False: "Weekday"})
-
-
-def daily_co_summary(df: pd.DataFrame) -> pd.DataFrame:
-    """Summarize CO(GT) per calendar day, for exploratory plots.
-
-    Returns one row per calendar day in the data, indexed by date, with
-    'mean_co' (mean of the valid hours, NaN if none), 'valid_hours' and
-    'day_type'.
-    """
-    by_day = df.set_index("datetime")[CO_COLUMN].resample("D")
-    summary = pd.DataFrame({"mean_co": by_day.mean(), "valid_hours": by_day.count()})
-    summary["day_type"] = label_day_type(summary.index.to_series())
-    return summary
+def analysis_days(df: pd.DataFrame) -> pd.DataFrame:
+    """The days used in the statistical analysis, with their daily means."""
+    return select_analysis_days(classify_days(aggregate_daily(df)))
 
 
 def _style_axes(ax: plt.Axes) -> None:
@@ -89,12 +74,12 @@ def _add_titles(fig: plt.Figure, title: str, subtitle: str) -> None:
 
 def plot_daily_time_series(df: pd.DataFrame) -> plt.Figure:
     """Daily mean CO over the whole period, with the valid hours behind each mean."""
-    daily = daily_co_summary(df)
+    daily = aggregate_daily(df)
 
     fig, (ax_co, ax_hours) = plt.subplots(
         2, 1, figsize=(11, 6.2), sharex=True, gridspec_kw={"height_ratios": [3, 1]}
     )
-    ax_co.plot(daily.index, daily["mean_co"], color=SINGLE_SERIES_COLOR, linewidth=1.5)
+    ax_co.plot(daily.index, daily["daily_mean"], color=SINGLE_SERIES_COLOR, linewidth=1.5)
     ax_co.set_ylabel(CO_AXIS_LABEL)
     ax_co.set_ylim(bottom=0)
     _style_axes(ax_co)
@@ -134,8 +119,8 @@ def plot_hourly_distribution(df: pd.DataFrame) -> plt.Figure:
         (mean, "Mean", ":", "left"),
     ]:
         ax.axvline(value, color="#191919", linestyle=style, linewidth=1.5)
-        padded = f" {name} {value:.2f} "
-        ax.text(value, label_height, padded, fontsize=9, va="top", ha=align)
+        ax.text(value, label_height, f" {name} {value:.2f} ",
+                fontsize=9, va="top", ha=align)
     ax.set_xlabel(CO_AXIS_LABEL)
     ax.set_ylabel("Number of hours")
     _style_axes(ax)
@@ -151,8 +136,8 @@ def plot_hourly_distribution(df: pd.DataFrame) -> plt.Figure:
 
 def plot_daily_mean_by_day_type(df: pd.DataFrame) -> plt.Figure:
     """Box plot of daily mean CO for weekdays and weekends, with every day shown."""
-    daily = daily_co_summary(df).dropna(subset=["mean_co"])
-    groups = [daily.loc[daily["day_type"] == name, "mean_co"] for name in DAY_TYPE_ORDER]
+    days = analysis_days(df)
+    groups = [days.loc[days["day_type"] == name, "daily_mean"] for name in DAY_TYPE_ORDER]
 
     fig, ax = plt.subplots(figsize=(8, 5.6))
     ax.boxplot(
@@ -180,23 +165,25 @@ def plot_daily_mean_by_day_type(df: pd.DataFrame) -> plt.Figure:
     _add_titles(
         fig,
         "Daily mean CO on weekdays and weekends",
-        "Exploratory: every day with at least one valid hour; no minimum-hours rule yet.\n"
-        "Weekend = Saturday and Sunday; holidays not treated separately. "
-        "Box: quartiles; whiskers: 1.5 IQR.",
+        f"{DAY_SELECTION_NOTE}\nBox: quartiles; whiskers: 1.5 IQR; points: individual days.",
     )
     fig.subplots_adjust(left=0.12, right=0.97, top=0.8, bottom=0.17)
     return fig
 
 
 def plot_diurnal_profile(df: pd.DataFrame) -> plt.Figure:
-    """Mean CO for each hour of the day, separately for weekdays and weekends."""
-    hours = df["datetime"].dt.hour
-    day_type = label_day_type(df["datetime"])
+    """Mean CO for each hour of the day, separately for weekdays and weekends.
+
+    Uses the hourly values of the days kept in the statistical analysis.
+    """
+    day_type_by_date = analysis_days(df)["day_type"]
+    dates = df["datetime"].dt.normalize()
+    hourly = df.assign(day_type=dates.map(day_type_by_date)).dropna(subset=["day_type"])
 
     fig, ax = plt.subplots(figsize=(10, 5.6))
     for name in DAY_TYPE_ORDER:
-        subset = df.loc[day_type == name, CO_COLUMN]
-        profile = subset.groupby(hours[day_type == name]).mean()
+        group = hourly[hourly["day_type"] == name]
+        profile = group.groupby(group["datetime"].dt.hour)[CO_COLUMN].mean()
         ax.plot(profile.index, profile.values, label=name,
                 color=DAY_TYPE_COLORS[name], linestyle=DAY_TYPE_LINESTYLES[name],
                 marker=DAY_TYPE_MARKERS[name], markersize=5, linewidth=2)
@@ -212,10 +199,41 @@ def plot_diurnal_profile(df: pd.DataFrame) -> plt.Figure:
     _add_titles(
         fig,
         "Average daily cycle of CO on weekdays and weekends",
-        "Mean of all valid hourly values recorded at each hour. "
-        "Hour labels may be shifted by one hour during summer time.",
+        "Mean of the valid hourly values recorded at each hour, on the days used in the "
+        "analysis.\nHour labels may be shifted by one hour during summer time.",
     )
-    fig.subplots_adjust(left=0.08, right=0.97, top=0.84, bottom=0.15)
+    fig.subplots_adjust(left=0.08, right=0.97, top=0.8, bottom=0.15)
+    return fig
+
+
+def plot_normal_qq(df: pd.DataFrame) -> plt.Figure:
+    """Normal Q-Q plot of the daily means, one panel per group.
+
+    Points on the straight line mean the sample quantiles match a normal
+    distribution with the sample's own mean and standard deviation.
+    """
+    days = analysis_days(df)
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 5.2))
+    for ax, name in zip(axes, DAY_TYPE_ORDER):
+        values = days.loc[days["day_type"] == name, "daily_mean"]
+        (theoretical, ordered), (slope, intercept, _) = stats.probplot(values, dist="norm")
+        ax.scatter(theoretical, ordered, s=14, alpha=0.7, linewidths=0,
+                   color=DAY_TYPE_COLORS[name], marker=DAY_TYPE_MARKERS[name])
+        line_x = np.array([theoretical.min(), theoretical.max()])
+        ax.plot(line_x, slope * line_x + intercept, color="#191919", linewidth=1.2)
+        ax.set_title(f"{name} (n = {len(values)} days)", fontsize=10, loc="left")
+        ax.set_xlabel("Theoretical quantiles of a normal distribution")
+        ax.set_ylabel("Daily mean CO (mg/m³)")
+        _style_axes(ax)
+
+    _add_titles(
+        fig,
+        "Normal Q-Q plots of daily mean CO",
+        f"{DAY_SELECTION_NOTE}\nLine: normal distribution with each group's mean and "
+        "standard deviation.",
+    )
+    fig.subplots_adjust(left=0.08, right=0.98, top=0.76, bottom=0.16, wspace=0.28)
     return fig
 
 
@@ -224,11 +242,12 @@ FIGURES = {
     "02_co_hourly_distribution.png": plot_hourly_distribution,
     "03_co_daily_mean_by_day_type.png": plot_daily_mean_by_day_type,
     "04_co_diurnal_profile.png": plot_diurnal_profile,
+    "05_co_daily_mean_qq.png": plot_normal_qq,
 }
 
 
 def main() -> None:
-    df = load_processed(PROCESSED_CSV_PATH)
+    df = load_processed()
     FIGURES_DIR.mkdir(exist_ok=True)
 
     for filename, make_figure in FIGURES.items():
