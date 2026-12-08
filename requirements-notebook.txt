@@ -1,0 +1,5 @@
+# Extra dependencies to open and execute notebooks/exploratory_analysis.ipynb.
+# The data pipeline itself only needs requirements.txt.
+-r requirements.txt
+ipykernel==7.4.0
+nbconvert==7.17.2

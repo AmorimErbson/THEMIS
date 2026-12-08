@@ -9,10 +9,6 @@ Usage (from the project root):
     python -m src.plots
 """
 
-import matplotlib
-
-matplotlib.use("Agg")  # render to files only; no window is opened
-
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -247,6 +243,11 @@ FIGURES = {
 
 
 def main() -> None:
+    # Render to files only, without opening windows. Set here rather than at
+    # import time, so that a notebook importing this module can still show
+    # the figures inline.
+    plt.switch_backend("Agg")
+
     df = load_processed()
     FIGURES_DIR.mkdir(exist_ok=True)
 
